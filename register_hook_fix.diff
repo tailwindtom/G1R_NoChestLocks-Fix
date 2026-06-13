@@ -1,0 +1,58 @@
+--- main.lua (original v2.0-diagnose)
++++ main.lua (fixed)
+@@ -960,29 +960,46 @@
+     log("Loaded v" .. VERSION .. " - all hooks registered and ready")
+ end
+ 
+-local function register_hook(name, pre, post, attempt)
++-- PATCH (fix for the known "W_LockPickUI hook aborts the script" bug):
++-- On this UE4SS build a failed RegisterHook on a /Game/ Blueprint that isn't
++-- loaded yet HARD-ABORTS the calling chunk (it unwinds past pcall). Originally
++-- that abort happened inline in the main chunk, so every register_hook() after
++-- the UI hook (including the lock-bypass hooks) never ran. Fix: run each attempt
++-- in its OWN deferred callback, and queue the retry BEFORE attempting — so a hard
++-- abort can only kill that one callback, the critical hooks still install, and the
++-- UI hook keeps retrying until its widget exists.
++local function attempt_register_hook(name, pre, post, attempt)
+     if registered_hooks[name] then
+-        return true
++        return
+     end
+ 
+     attempt = attempt or 1
+ 
++    -- queue the next retry first, so a hard abort in RegisterHook can't skip it
++    if attempt < HOOK_RETRY_LIMIT then
++        ExecuteWithDelay(HOOK_RETRY_DELAY_MS, function()
++            attempt_register_hook(name, pre, post, attempt + 1)
++        end)
++    end
++
+     local ok = pcall(function()
+         RegisterHook(name, pre, post)
+     end)
+     if ok then
+         registered_hooks[name] = true
+         maybe_log_ready()
+-        return true
+     end
++end
+ 
+-    if attempt < HOOK_RETRY_LIMIT then
+-        ExecuteWithDelay(HOOK_RETRY_DELAY_MS, function()
+-            register_hook(name, pre, post, attempt + 1)
+-        end)
++local function register_hook(name, pre, post)
++    if registered_hooks[name] then
++        return true
+     end
+-
+-    return false
++    -- defer the first attempt out of the calling (top-level) chunk
++    ExecuteWithDelay(0, function()
++        attempt_register_hook(name, pre, post, 1)
++    end)
++    return true
+ end
+ 
+ register_hook("/Script/G1R.GameplayAbilityInteractionBase:OnPreTargetLocationReached", function(context)
